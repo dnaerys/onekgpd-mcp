@@ -93,6 +93,7 @@ public final class TestConstants {
     // ========================================
     public static final String KINSHIP_PARENT = "HG00403";
     public static final String KINSHIP_CHILD = "HG00405";
-    public static final String KINSHIP_UNRELATED1 = "HG00406";
-    public static final String KINSHIP_UNRELATED2 = "HG00406";
+    // unrelated founders (no documented pedigree relationship); HG00096 male, HG00097 female
+    public static final String KINSHIP_UNRELATED1 = "HG00096";
+    public static final String KINSHIP_UNRELATED2 = "HG00097";
 }

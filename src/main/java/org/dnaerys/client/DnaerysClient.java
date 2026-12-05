@@ -314,7 +314,8 @@ public class DnaerysClient {
             results.addAll(responseStream.next().getVariantsList());
         }
 
-        return new ArrayList<>(results);
+        // the nodes' replies arrive in no guaranteed order: return them in genomic order
+        return ResultOrder.genomic(results);
     }
 
     public int countVariantsInSamples(List<GenomicRegion> regions, List<String> samples, boolean selectHom,
@@ -368,7 +369,11 @@ public class DnaerysClient {
         return (int) blockingStub.countVariantsInMultiRegionsInSamples(request).getCount();
     }
 
-    public Map<String, Set<Variant>> selectVariantsInSamples(
+    /**
+     * Variants per sample: samples in sample-ID order (a {@link SortedMap}), each sample's variants in genomic
+     * order (see {@link ResultOrder}).
+     */
+    public SortedMap<String, List<Variant>> selectVariantsInSamples(
             List<GenomicRegion> regions, List<String> samples, boolean selectHom,
             boolean selectHet, SelectByAnnotations sbn, Integer skip, Integer limit) {
         if (samples == null || samples.isEmpty()) {
@@ -386,7 +391,7 @@ public class DnaerysClient {
         paramValidation(regions, sbn, skip, limit);
         Annotations annotations = composeAnnotations(sbn);
 
-        Map<String, Set<Variant>> variantsInSamples = new HashMap<>();
+        SortedMap<String, List<Variant>> variantsInSamples = new TreeMap<>(ResultOrder.SAMPLE_ID);
 
         for (String sample : samples) {
             var builder = AllelesInMultiRegionsInSamplesRequest.newBuilder();
@@ -422,7 +427,7 @@ public class DnaerysClient {
             while (responseStream.hasNext()) {
                 results.addAll(responseStream.next().getVariantsList());
             }
-            variantsInSamples.put(sample, results);
+            variantsInSamples.put(sample, ResultOrder.genomic(results));
         }
 
         return variantsInSamples;
@@ -481,7 +486,8 @@ public class DnaerysClient {
             .setAnn(annotations)
             .build();
 
-        return blockingStub.selectSamplesInMultiRegions(request).getSamplesList();
+        // merged from several nodes: sample-ID order, so local paging over the list is stable
+        return ResultOrder.sampleIds(blockingStub.selectSamplesInMultiRegions(request).getSamplesList());
     }
 
     public int countSamplesHomozygousReference(String chromosome, int position) {
@@ -515,28 +521,7 @@ public class DnaerysClient {
             .setPosition(position)
             .build();
 
-        return blockingStub.selectSamplesHomReference(request).getSamplesList();
-    }
-
-    public String kinship(String sample1, String sample2) {
-        // Parameters validation
-        List<String> allSamples = getSampleIds(DnaerysClient.Gender.BOTH);
-        if (!allSamples.contains(sample1)) {
-            throw new RuntimeException("Sample '" + sample1 + "' does not exist");
-        }
-        if (!allSamples.contains(sample2)) {
-            throw new RuntimeException("Sample '" + sample2 + "' does not exist");
-        }
-
-        KinshipDuoRequest request =
-            KinshipDuoRequest
-                .newBuilder()
-                .setSample1(sample1)
-                .setSample2(sample2)
-                .setSeq(true)
-                .build();
-        List<Relatedness> response = blockingStub.kinshipDuo(request).getRelList();
-        return response.getFirst().getDegree().toString();
+        return ResultOrder.sampleIds(blockingStub.selectSamplesHomReference(request).getSamplesList());
     }
 
     public AlphaMissenseAvg computeAlphaMissenseAvg(List<GenomicRegion> regions) {
@@ -600,10 +585,11 @@ public class DnaerysClient {
             pageNumber++;
         }
 
-        return alphaMissenseAvg(results);
+        // floating-point sums depend on the order of the terms: sum in genomic order, never in arrival order
+        return alphaMissenseAvg(ResultOrder.genomic(results));
     }
 
-    private AlphaMissenseAvg alphaMissenseAvg(Set<Variant> variants) {
+    AlphaMissenseAvg alphaMissenseAvg(List<Variant> variants) {
         if (variants.isEmpty()) {
             return new AlphaMissenseAvg(0d, 0d, 0);
         }
@@ -641,8 +627,13 @@ public class DnaerysClient {
 
         paramValidation(regions, sbn);
 
-        if (samples == null || samples.isEmpty()) {
-            // Default case - all samples in the dataset with matching variants
+        // null = the whole cohort; an empty list is a caller error, never a silent cohort-wide query
+        if (samples != null && samples.isEmpty()) {
+            throw new RuntimeException(
+                "Invalid parameter: 'samples' is empty. Pass null to compute the burden over all samples.");
+        }
+        if (samples == null) {
+            // All samples in the dataset with matching variants
             samples = selectSamples(regions, selectHom, selectHet, sbn);
             zeroVarSamples = TOTAL_SAMPLES - samples.size();
         } else {
@@ -657,7 +648,8 @@ public class DnaerysClient {
         }
 
         // Calculate variant burden for each sample
-        Map<String, Integer> sampleBurdens = new HashMap<>();
+        // sample-ID order, so the highest/second-highest sample lists come out in sample-ID order
+        Map<String, Integer> sampleBurdens = new TreeMap<>(ResultOrder.SAMPLE_ID);
 
         for (String sample : samples) {
             int variantCount = countVariantsInSamples(regions, List.of(sample), selectHom, selectHet, sbn, false);

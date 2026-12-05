@@ -3,35 +3,30 @@ package org.dnaerys.mcp.generator;
 import io.quarkiverse.mcp.server.OutputSchemaGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
 
-import java.util.List;
+import java.lang.reflect.Type;
 import java.util.Map;
 
+import static org.dnaerys.mcp.generator.JsonSchema.array;
+import static org.dnaerys.mcp.generator.JsonSchema.integer;
+import static org.dnaerys.mcp.generator.JsonSchema.string;
+
+/** Output schema of listPopulations; item properties in the order of {@code PopulationInfo}. */
 @ApplicationScoped
 public class PopulationInfoSchemaGenerator implements OutputSchemaGenerator {
 
     @Override
-    public Map<String, Object> generate(Class<?> type) {
-        Map<String, Object> fields = Map.ofEntries(
-            Map.entry("populationCode", Map.of("type", "string", "description", "Population short code (e.g. GBR, CHS)")),
-            Map.entry("population", Map.of("type", "string", "description", "Full population name")),
-            Map.entry("superpopulationCode", Map.of("type", "string", "description", "Superpopulation short code (e.g. EUR, EAS)")),
-            Map.entry("superpopulation", Map.of("type", "string", "description", "Full superpopulation name")),
-            Map.entry("sampleCount", Map.of("type", "integer", "description", "Total number of samples in this population"))
-        );
+    public Map<String, Object> generate(Type type) {
+        JsonSchema population = JsonSchema.object()
+            .property("populationCode", string().description("Population short code (e.g. GBR, CHS)"))
+            .property("population", string().description("Full population name"))
+            .property("superpopulationCode", string().description("Superpopulation short code (e.g. EUR, EAS)"))
+            .property("superpopulation", string().description("Full superpopulation name"))
+            .property("sampleCount", integer().description("Total number of samples in this population"))
+            .required("populationCode", "population", "superpopulationCode", "superpopulation", "sampleCount");
 
-        return Map.of(
-            "type", "object",
-            "properties", Map.of(
-                "populations", Map.of(
-                    "type", "array",
-                    "items", Map.of(
-                        "type", "object",
-                        "properties", fields,
-                        "required", List.of("populationCode", "population", "superpopulationCode", "superpopulation", "sampleCount")
-                    )
-                )
-            ),
-            "required", List.of("populations")
-        );
+        return JsonSchema.object()
+            .property("populations", array(population))
+            .required("populations")
+            .toMap();
     }
 }

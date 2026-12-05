@@ -19,42 +19,36 @@ package org.dnaerys.mcp.generator;
 import io.quarkiverse.mcp.server.OutputSchemaGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
 
-import java.util.List;
+import java.lang.reflect.Type;
 import java.util.Map;
 
+import static org.dnaerys.mcp.generator.JsonSchema.array;
+import static org.dnaerys.mcp.generator.JsonSchema.string;
+
+/** Output schema of getSampleMetadata; item properties in the order of {@code SampleMeta}. */
 @ApplicationScoped
 public class SampleMetaSchemaGenerator implements OutputSchemaGenerator {
 
     @Override
-    public Map<String, Object> generate(Class<?> type) {
-        Map<String, Object> sampleFields = Map.ofEntries(
-            Map.entry("sampleId", Map.of("type", "string", "description", "Sample external ID")),
-            Map.entry("familyId", Map.of("type", "string", "description", "Family ID (present for trio members)")),
-            Map.entry("gender", Map.of("type", "string", "description", "Gender (male/female)")),
-            Map.entry("paternalId", Map.of("type", "string", "description", "Paternal sample ID (present for children in trios)")),
-            Map.entry("maternalId", Map.of("type", "string", "description", "Maternal sample ID (present for children in trios)")),
-            Map.entry("relationship", Map.of("type", "string", "description", "Family relationship (father/mother/child, present for trio members)")),
-            Map.entry("children", Map.of("type", "array", "items", Map.of("type", "string"), "description", "IDs of this sample's children in the dataset")),
-            Map.entry("populationCode", Map.of("type", "string", "description", "Population short code (e.g. GBR, CHS)")),
-            Map.entry("superpopulationCode", Map.of("type", "string", "description", "Superpopulation short code (e.g. EUR, EAS)")),
-            Map.entry("population", Map.of("type", "string", "description", "Full population name")),
-            Map.entry("superpopulation", Map.of("type", "string", "description", "Full superpopulation name")),
-            Map.entry("phase3", Map.of("type", "string", "description", "Whether sample was in 1000 Genomes Phase 3 (TRUE/FALSE)"))
-        );
+    public Map<String, Object> generate(Type type) {
+        JsonSchema sample = JsonSchema.object()
+            .property("sampleId", string().description("Sample external ID"))
+            .property("familyId", string().description("Family ID (present for trio members)"))
+            .property("gender", string().description("Gender (male/female)"))
+            .property("paternalId", string().description("Paternal sample ID (present for children in trios)"))
+            .property("maternalId", string().description("Maternal sample ID (present for children in trios)"))
+            .property("relationship", string().description("Family relationship (father/mother/child, present for trio members)"))
+            .property("children", array(string()).description("IDs of this sample's children in the dataset"))
+            .property("populationCode", string().description("Population short code (e.g. GBR, CHS)"))
+            .property("superpopulationCode", string().description("Superpopulation short code (e.g. EUR, EAS)"))
+            .property("population", string().description("Full population name"))
+            .property("superpopulation", string().description("Full superpopulation name"))
+            .property("phase3", string().description("Whether sample was in 1000 Genomes Phase 3 (TRUE/FALSE)"))
+            .required("sampleId", "gender", "populationCode", "superpopulationCode", "population", "superpopulation", "phase3");
 
-        return Map.of(
-            "type", "object",
-            "properties", Map.of(
-                "samples", Map.of(
-                    "type", "array",
-                    "items", Map.of(
-                        "type", "object",
-                        "properties", sampleFields,
-                        "required", List.of("sampleId", "gender", "populationCode", "superpopulationCode", "population", "superpopulation", "phase3")
-                    )
-                )
-            ),
-            "required", List.of("samples")
-        );
+        return JsonSchema.object()
+            .property("samples", array(sample))
+            .required("samples")
+            .toMap();
     }
 }

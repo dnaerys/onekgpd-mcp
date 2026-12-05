@@ -2,10 +2,166 @@
 
 ## All notable changes to this project will be documented in this file.
 
-## Release 1.2.12
-### Changed - 2026-03-05
+## Release 1.5.0
+### Changed - 2026-12-02 (byte-stable tools/list)
 
-● Canonical transcripts
+● tools/list is byte-identical across server restarts and JVM settings
+
+  - cause: the 12 hand-written output-schema generators built their schemas with Map.of, whose iteration order
+    is randomised per JVM start; the framework serialises the returned map as is. 132 objects inside outputSchema
+    changed key order between restarts
+  - all output schemas are built with the new org.dnaerys.mcp.generator.JsonSchema builder (LinkedHashMap only):
+    keywords in the order type, description, properties, items, required, enum; properties in the key order of the
+    tool's response (it already matched the order declared in every generator: no schema needed reordering)
+  - no content change: tools/list is JSON-equal to the previous build; input schemas and all descriptions are
+    untouched; tool responses are byte-identical (29 goldens)
+  - guard: OutputSchemaStabilityTest rejects any non-LinkedHashMap map in a tool's input or output schema, checks
+    the keyword order, and compares each schema's property order with a live response of its tool
+
+### Changed - 2026-12-02 (deterministic order, paging contract)
+
+● Same request, same bytes: every list whose order depended on the backend stream or on hash ordering is sorted
+
+  - variants (findVariants, findVariantsInSamples): genomic order — chromosome 1..22, X, Y, then position, REF,
+    ALT (ties on all four broken by end position, then the serialized variant, so the order is total)
+  - findVariantsInSamples: samples in sample-ID order (lexicographic), each sample's variants in genomic order,
+    in both structuredContent (variantsBySample) and the text content
+  - findSamples, findSamplesHomozygousReference: sample IDs in sample-ID order before local paging, so pages are
+    stable (the backend already returned them sorted in every observed response; now guaranteed)
+  - computeAlphaMissenseAvg: mean and deviation summed in genomic order, never arrival order
+  - computeVariantBurden: highestBurdenSamples / secondHighestBurdenSamples in sample-ID order
+  - result wrappers have a fixed key order: totalCount first, then the list; {sample, variants} per sample.
+    Map.of iteration order varied between server restarts
+  - no change to which items, counts or values are returned (all 29 goldens equal as a set; AlphaMissense values
+    bit-identical); only the order of variant lists changed in 4 of them
+  - previously the order came from a HashSet of protobuf messages (hash includes the descriptor's identity hash):
+    stable within one server process, but different between builds and JVM settings
+
+● findVariants, findVariantsInSamples: skip/limit descriptions state the paging contract
+
+  - Dnaerys applies skip and limit on every node, so a page can hold more than `limit` items
+  - skip: "pagination offset: 0 for the first page, then add 'limit' for each next page (not the number of items
+    received). Default 0"
+  - limit: "page size. A page can contain more than 'limit' items. Fewer than 'limit' items means it is the last
+    page. Ignored when countOnly=true"
+  - findSamples, findSamplesHomozygousReference and findSamplesByPopulation page locally (exact page sizes) and
+    keep their descriptions
+
+### Changed - 2026-12-02 (string lists, cohort-wide burden)
+
+● BREAKING (tool input): computeVariantBurden computes the whole cohort only when `samples` is not provided
+
+  - `samples` is now optional: omitted or null = all 3,202 samples. An empty list ([], "", " , ", "[]") is an
+    error instead of a silent cohort-wide burden that could be reported as a per-sample result:
+    "Invalid parameter: 'samples' is empty. To compute the burden for specific samples, list their IDs, e.g.
+    ["HG00096","NA12878"]. To compute the burden over all 3,202 samples, call computeVariantBurden again without
+    the 'samples' parameter."
+  - descriptions: computeVariantBurden.samples "Sample IDs, e.g. ["HG00096","NA12878"]. Not provided: all 3,202
+    KGP samples. Empty list: error."; findVariantsInSamples.samples "Sample IDs, e.g. ["HG00096","NA12878"]. At
+    least one. For all samples use findVariants."; computeVariantBurden no longer lists `samples` as required.
+    No other schema change; the cohort result is byte-identical to the old `samples: []` result
+  - DnaerysClient.computeVariantBurden: null = cohort, an empty list throws (second line of defence)
+
+● String-list arguments (`samples`, `sampleIds`, `populations`, `superpopulations`): shape repair only
+
+  - accepted and repaired: a list, a single string, a comma-separated string (pieces trimmed, empty pieces
+    dropped), a JSON list sent as a string
+  - rejected with a specific message, before any backend call: an empty list after repair ("'K' is empty. List
+    at least one …"); a number or boolean instead of a list (no longer turned into ["5"]/["true"]; the type
+    message ends "Got the number 5." / "Got the boolean true."); an object, an unparseable "[…" or a stringified
+    list of non-strings ("Invalid parameter: 'K' must be a list of sample ID strings, e.g. [...]."); a number,
+    boolean, null or object element ("'K[i]' must be a sample ID string, e.g. "HG00096". Got the number 5.");
+    a blank element ("'K[i]' is blank.")
+  - previously, list elements were not checked: a blank or null element reached the backend ("sample '' does
+    not exist", "An unexpected processing error occurred.")
+
+● Internal (no model-facing change): one region definition, no tool-name registries
+
+  - OneKGPdMCPServer.GenomicRegion is the tool parameter type, the schema source and the DnaerysClient type;
+  - computeAlphaMissenseAvg's coordinate-only schema is derived from GenomicRegion (CoordinateRegionsSchema)
+  - both input guardrails are @GlobalGuardrail beans that select parameters by type (List<GenomicRegion>,
+    List<String>) and read field rules from the advertised input schema; @ToolGuardrails, COORDINATE_TOOL and
+    KEYS_BY_TOOL are gone. StringListArgsGuardrail → StringListInputGuardrail; message wording per parameter
+    comes from @StringListArg
+  - InputSchemaWarmup generates every tool's input schema once at startup: schema generation in the framework
+    is lazy and not thread-safe, and the regions guardrail reads the schema per call
+  - tests: McpAssured (quarkus-mcp-server-test, BOM-managed) replaces the hand-written JSON-RPC test client;
+    RegionMappingTest removed; RegionsSchemaContractTest → InputSchemaContractTest
+  - build: quarkus-junit5/-mockito → quarkus-junit/-mockito (relocation warning gone)
+
+### Changed - 2026-12-02 (regions)
+
+● BREAKING (tool input): region tools take one `regions` list of objects instead of five parallel lists
+
+  - findVariants, findVariantsInSamples, findSamples, computeVariantBurden: `chromosome`, `start`, `end`,
+    `refAllele`, `altAllele` (index-aligned lists) → `regions: [{chromosome, start, end, refAllele?, altAllele?}]`;
+    computeAlphaMissenseAvg: `chromosome`, `start`, `end` → `regions: [{chromosome, start, end}]`.
+    findSamplesHomozygousReference is unchanged. No compatibility shim: old-style calls get a migration message
+  - motivation: length mismatches between the parallel lists were 188 of 275 non-kinship tool-call failures
+    in the kgpBench corpus
+  - each region's alleles filter only that region (same set semantics as the old index pairing, never a
+    Cartesian product); an omitted, null or blank allele means no filter, so filtered and unfiltered regions
+    can now be mixed in one call
+  - the nested schema carries per-field descriptions, a nested `required` list and declared field order,
+    via Jackson annotations + com.github.victools:jsonschema-module-jackson (new dependency, BOM-managed);
+    all other tools' schemas, all output schemas and all tool descriptions are unchanged
+  - `regions` sent as a JSON string or a single object is repaired; malformed regions are rejected with indexed
+    messages (e.g. "regions[1] is missing required field 'chromosome'")
+  - removed: OneKGPdMCPServer.getGenomicRegions and its three length-mismatch errors
+
+### Changed - 2026-12-02 (Quarkus Upgrade)
+
+● Upgrade Quarkus 3.31.2 → 3.40.1.2 (LTS) and quarkus-mcp-server 1.9.1 → 2.1.0
+
+  - picks up Quarkus security fixes only shipped on LTS/current streams and the mcp-server 2.0.0
+    DNS-rebinding Origin-check fix; 3.40 LTS is supported until about September 2027
+  - config: quarkus.mcp.server.sse.root-path → quarkus.mcp.server.http.root-path (2.0.0 removed the sse.*
+    fallbacks); endpoint is still /mcp. Dead test key %test.quarkus.mcp.sse.enabled removed
+  - the 12 OutputSchemaGenerators now override generate(java.lang.reflect.Type) instead of the
+    deprecated-for-removal generate(Class)
+  - dependency pins: netty-tcnative-boringssl-static, bcprov-jdk18on, gson and javax.annotation-api are now
+    managed by the Quarkus BOM (2.0.84.Final, 1.86, 2.14.0, 1.3.2); duckdb_jdbc 1.2.2.0 → 1.5.6.0;
+    assertj-core 3.24.2 → 3.27.7; surefire/failsafe 3.5.4 → 3.5.6; compiler plugin 3.14.0 → 3.14.1
+  - no tool behaviour change: tools/list is byte-identical; all 24 golden tools/call payloads match once
+    the new envelope fields are ignored, except one framework-generated error text (below); evidence in
+    docs/briefs/upgrade-evidence/
+  - protocol-visible framework changes: every JSON-RPC result now carries "resultType":"complete", and every
+    result except initialize carries _meta["io.modelcontextprotocol/serverInfo"] = {name, version}
+    (quarkus.mcp.server.response-server-info, default light); a wrong JSON type for an argument now reports
+    "Invalid argument [x] - unable to convert value" instead of "... does not match the expected JSON type: array"
+
+● Stateless MCP (MCP specification 2026-07-28), from quarkus-mcp-server 2.0.0
+
+  - on by default on the Streamable HTTP endpoint (/mcp)
+  - clients that speak 2026-07-28 send self-contained requests: no initialize handshake, no Mcp-Session-Id, no
+    session kept on the server. Any server instance can answer any request, so OneKGPd can scale horizontally
+    behind a plain (non-sticky) load balancer, and a restart or redeploy no longer drops client sessions
+  - stateful clients (protocol 2025-11-25 and earlier, which includes today's MCP clients) keep working on the
+    same endpoint, unchanged; the server picks the mode per request from the MCP-Protocol-Version header
+  - in stateless mode the GET (SSE) stream and DELETE return 405, and ping, logging/setLevel and
+    resources/subscribe are not available; OneKGPd's tools are plain request/response and use none of them
+  - stdio stays stateful
+
+● Other protocol-visible change in quarkus-mcp-server 2.0.0: JSON-RPC batch requests are no longer accepted
+  (batching was removed from the MCP specification)
+
+● getKinshipDegree is now based on the documented 1000 Genomes pedigree instead of Dnaerys genetic kinship
+
+  - Relationships (parent-child, full/half siblings, grandparents, avuncular, half-avuncular) are precomputed
+    offline from kgpe.json pid/mid into src/main/resources/kinship_pairs.json
+    (1227 pairs: 1215 FIRST, 11 SECOND, 1 THIRD) and loaded into DuckDB table 'kinship_pairs' at startup
+  - MetaClient.kinship replaces DnaerysClient.kinship (removed); no gRPC call for kinship
+  - UNRELATED now means "no documented pedigree relationship"; cryptic relatedness and monozygotic twins
+    are not detected; TWINS_MONOZYGOTIC removed from the output schema enum
+  - identical sample IDs are rejected ("sample1 and sample2 must be different")
+  - NA18914/NA19240 (half-avuncular) is THIRD_DEGREE by pedigree; genetic kinship reports SECOND_DEGREE
+  - new KinshipPairsConsistencyTest guards kinship_pairs.json against kgpe.json
+
+● getSampleMetadata: children lists now include single-parent children
+
+  - the children join excluded any child with an unknown ("0") parent, so HG02569, NA18913, NA19913, NA20318,
+    NA20355 and NA20362 were missing from their parent's list; the placeholder guard now applies to the matched
+    parent (s.externalIDs NOT IN ('0', '')) instead
 
 ## Release 1.2.11
 ### Changed - 2026-02-24
