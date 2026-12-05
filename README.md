@@ -101,9 +101,9 @@ Implemented as a Java EE service, accessing _KGP dataset_ via gRPC calls to publ
 
 - MCP Tools (14):
   - Genomics database: _findVariants, findVariantsInSamples, findSamples, findSamplesHomozygousReference,
-  getDatasetInfo, getKinshipDegree, computeAlphaMissenseAvg, computeVariantBurden_
+  getDatasetInfo, computeAlphaMissenseAvg, computeVariantBurden_
   - Population and metadata: _listPopulations, listSuperpopulations, getPopulationStats, getSuperpopulationSummary,
-  getSampleMetadata, findSamplesByPopulation_
+  getSampleMetadata, findSamplesByPopulation, getKinshipDegree_ (pedigree-based)
   - [implementation](./src/main/java/org/dnaerys/mcp/OneKGPdMCPServer.java)
 
 ## Installation
@@ -154,31 +154,6 @@ _e.g._ `http://localhost:9000/mcp` or `https://db.dnaerys.org:443/mcp`
 }
 ```
 
-#### Verification
-
-> How many variants exist in 1000 Genome Project ?
-
-### Test Coverage Status
-
-| Component | Type | Tests | Status |
-|-----------|------|-------|--------|
-| Entity Mappers (9 classes) | Unit | 314 | ✅ Complete |
-| DnaerysClient | Unit | 58 (7 disabled) | ✅ Complete |
-| DnaerysClient | Integration | 5 (1 disabled) | ✅ Complete |
-| OneKGPdMCPServer | Unit | 26 | ✅ Complete |
-| OneKGPdMCPServer | Integration | 5 | ✅ Complete |
-| Other | Unit | 1 | ✅ Complete |
-| Other | Integration | 1 | ✅ Complete |
-| **Total** | | **410 tests** | **402 passing, 8 disabled** |
-
-**Test Breakdown:**
-- Unit tests: 399 (7 disabled, 392 passing)
-- Integration tests: 11 (1 disabled, 10 passing)
-
-**Disabled Tests:**
-- 7 DnaerysClient unit tests (PaginationTests, streaming gRPC limitation - `wiremock-grpc-extension:0.11.0` cannot mock streaming RPCs yet)
-- 1 DnaerysClient integration test (PaginationLogicTests, streaming gRPC limitation - `wiremock-grpc-extension:0.11.0` cannot mock streaming RPCs yet)
-
 ### Running Tests
 
 ```bash
@@ -194,20 +169,11 @@ _e.g._ `http://localhost:9000/mcp` or `https://db.dnaerys.org:443/mcp`
 
 ---
 
-_Test part of this project is written by Claude. Fun part is written by humans._
-
----
-
 ## Privacy Policy
 
 OneKGPd MCP Server operates as a read-only interface layer for 1000 Genomes Project dataset.
 Server does not collect, store, or transmit any user data. No conversation data is recorded.
 No personal information is collected. No cookies, tracking mechanisms or authentication are used.
-
-## Support
-
-- Issues and questions: https://github.com/dnaerys/onekgpd-mcp/issues
-- Email: mcp@dnaerys.org
 
 ## License
 

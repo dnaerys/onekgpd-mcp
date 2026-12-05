@@ -202,8 +202,10 @@ public class MetaClient {
             "s.\"Relationship\", s.pop, s.reg, s.\"Population\", s.region, s.phase3, " +
             "LIST(c.externalIDs) AS children " +
             "FROM sample_meta s " +
+            // children = samples naming s as father or mother (single-parent children included);
+            // guard on the matched parent so the "no parent" placeholders can never match
             "LEFT JOIN sample_meta c ON (c.pid = s.externalIDs OR c.mid = s.externalIDs) " +
-            "AND c.pid != '0' AND c.mid != '0' " +
+            "AND s.externalIDs NOT IN ('0', '') " +
             "WHERE s.externalIDs IN (" + placeholders + ") " +
             "GROUP BY s.externalIDs, s.familyId, s.gender, s.pid, s.mid, " +
             "s.\"Relationship\", s.pop, s.reg, s.\"Population\", s.region, s.phase3 " +
@@ -259,6 +261,55 @@ public class MetaClient {
             throw e;
         } catch (Exception e) {
             throw new RuntimeException("DuckDB query failed: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Degree of relatedness between two samples according to the documented pedigree
+     * (precomputed into the 'kinship_pairs' table, one row per related unordered pair, sample1 < sample2).
+     * Returns FIRST_DEGREE, SECOND_DEGREE, THIRD_DEGREE, or UNRELATED when no pedigree relationship exists.
+     */
+    public String kinship(String sample1, String sample2) {
+        if (sample1 == null || sample1.isBlank() || sample2 == null || sample2.isBlank()) {
+            throw new RuntimeException("Parameters 'sample1' and 'sample2' must not be null or empty");
+        }
+        String s1 = sample1.trim();
+        String s2 = sample2.trim();
+        if (s1.equals(s2)) {
+            throw new RuntimeException("sample1 and sample2 must be different");
+        }
+        for (String id : List.of(s1, s2)) {
+            if (!sampleExists(id)) {
+                throw new RuntimeException("Sample '" + id + "' does not exist");
+            }
+        }
+
+        String lo = s1.compareTo(s2) < 0 ? s1 : s2;
+        String hi = s1.compareTo(s2) < 0 ? s2 : s1;
+
+        String sql = "SELECT degree FROM kinship_pairs WHERE sample1 = ? AND sample2 = ?";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, lo);
+            ps.setString(2, hi);
+            try (ResultSet rs = ps.executeQuery()) {
+                String degree = rs.next() ? rs.getString("degree") : "UNRELATED";
+                LOG.debugf("kinship: %s/%s -> %s", lo, hi, degree);
+                return degree;
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("DuckDB query failed: " + e.getMessage(), e);
+        }
+    }
+
+    private boolean sampleExists(String sampleId) {
+        String sql = "SELECT 1 FROM sample_meta WHERE externalIDs = ?";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, sampleId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("DuckDB validation query failed: " + e.getMessage(), e);
         }
     }
 

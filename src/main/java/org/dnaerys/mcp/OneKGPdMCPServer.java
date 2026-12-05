@@ -16,6 +16,9 @@
 
 package org.dnaerys.mcp;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyDescription;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkiverse.mcp.server.ToolResponse;
@@ -38,10 +41,10 @@ import org.dnaerys.mcp.logging.LogToolCall;
 import org.dnaerys.mcp.util.McpResponse;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.SortedMap;
 
 @SuppressWarnings("unused")
 @ApplicationScoped
@@ -150,11 +153,23 @@ public class OneKGPdMCPServer {
         "DRUG_RESPONSE,ASSOCIATION,RISK_FACTOR,PROTECTIVE,AFFECTS,CONFERS_SENSITIVITY," +
         "UNCERTAIN_RISK_ALLELE,LIKELY_RISK_ALLELE,ESTABLISHED_RISK_ALLELE";
 
+    // Paging applied locally (exact page sizes): findSamples, findSamplesHomozygousReference.
     private static final String SKIP_DESC =
         "items to skip (pagination). Default 0";
 
     private static final String LIM_DESC =
         "items limit (pagination). Ignored when countOnly=true";
+
+    // Paging applied per node by Dnaerys (findVariants, findVariantsInSamples): every node skips 'skip' and returns
+    // up to 'limit' of its own items, so a page can exceed 'limit' and the next page is always at skip + limit.
+    // Owner-approved text; pinned by InputSchemaContractTest.
+    private static final String PER_NODE_SKIP_DESC =
+        "pagination offset: 0 for the first page, then add 'limit' for each next page " +
+        "(not the number of items received). Default 0";
+
+    private static final String PER_NODE_LIM_DESC =
+        "page size. A page can contain more than 'limit' items. Fewer than 'limit' items means it is the last page. " +
+        "Ignored when countOnly=true";
 
     private static final String COUNT_ONLY_DESC =
         "if true, return ONLY totalCount without the result list. Default: false";
@@ -172,36 +187,84 @@ public class OneKGPdMCPServer {
     // Default page size for sample-ID result lists when 'limit' is not provided.
     private static final int SAMPLE_PAGE_SIZE = 50;
 
+    private static final String REGIONS_DESC =
+        "Genomic regions to query, at least one. One object per region; every object carries its own " +
+        "chromosome, start and end. Optional refAllele/altAllele filter that region only. " +
+        "To query several specific alleles, use one region object per REF/ALT pair.";
+    private static final String COORD_REGIONS_DESC =
+        "Genomic regions, at least one. One object per region; every object carries its own chromosome, start and end.";
+    // Per-region allele descriptions: REF_DESC/ALT_DESC plus the single-string / per-region rule.
+    private static final String REGION_REF_DESC =
+        REF_DESC + ". Optional: a single string; omit for no REF filter in this region";
+    private static final String REGION_ALT_DESC =
+        ALT_DESC + ". Optional: a single string; omit for no ALT filter in this region";
+
+    // String-list parameters. The example doubles as the wording of the StringListInputGuardrail messages.
+    private static final String SAMPLE_IDS_EXAMPLE = "[\"HG00096\",\"NA12878\"]";
+    private static final String SAMPLE_ID = "sample ID";
+    private static final String POPULATION = "population code or name";
+    private static final String SUPERPOPULATION = "superpopulation code or name";
+
+    private static final String SAMPLES_IN_SAMPLES_DESC =
+        "Sample IDs, e.g. " + SAMPLE_IDS_EXAMPLE + ". At least one. For all samples use findVariants.";
+    private static final String SAMPLES_IN_SAMPLES_IF_EMPTY =
+        "List at least one sample ID, e.g. " + SAMPLE_IDS_EXAMPLE + ". " +
+        "To find variants across all samples, use findVariants instead.";
+    private static final String BURDEN_SAMPLES_DESC =
+        "Sample IDs, e.g. " + SAMPLE_IDS_EXAMPLE + ". Not provided: all 3,202 KGP samples. Empty list: error.";
+    private static final String BURDEN_SAMPLES_IF_EMPTY =
+        "To compute the burden for specific samples, list their IDs, e.g. " + SAMPLE_IDS_EXAMPLE + ". " +
+        "To compute the burden over all 3,202 samples, call computeVariantBurden again without the 'samples' parameter.";
+
+    /**
+     * A genomic region: the single definition used by the tool input schema ({@code regions} items), by input
+     * validation ({@link RegionsInputGuardrail} reads the schema generated from this record) and by
+     * {@link DnaerysClient}.
+     * <p>
+     * quarkus-mcp-server ignores {@code @ToolArg} on record components; the nested schema (descriptions, required
+     * fields, declaration order) comes from these Jackson annotations via jsonschema-module-jackson.
+     * {@code computeAlphaMissenseAvg} advertises the required fields only ({@link CoordinateRegionsSchema}).
+     * <p>
+     * A blank allele means "no allele filter" for the region and is stored as {@code null}, on every path.
+     */
+    @JsonPropertyOrder(alphabetic = false) // declaration order, not alphabetical
     public record GenomicRegion(
-        @ToolArg(description = CHROMOSOME_DESC) String chromosome,
-        @ToolArg(description = START_DESC) int start,
-        @ToolArg(description = END_DESC) int end,
-        @ToolArg(description = REF_DESC, required = false) String refAllele,
-        @ToolArg(description = ALT_DESC, required = false) String altAllele
-    ) {}
+        @JsonProperty(required = true) @JsonPropertyDescription(CHROMOSOME_DESC) String chromosome,
+        @JsonProperty(required = true) @JsonPropertyDescription(START_DESC) int start,
+        @JsonProperty(required = true) @JsonPropertyDescription(END_DESC) int end,
+        @JsonPropertyDescription(REGION_REF_DESC) String refAllele,
+        @JsonPropertyDescription(REGION_ALT_DESC) String altAllele
+    ) {
+        public GenomicRegion {
+            refAllele = blankToNull(refAllele);
+            altAllele = blankToNull(altAllele);
+        }
+
+        private static String blankToNull(String s) { return (s == null || s.isBlank()) ? null : s; }
+    }
 
     public record SelectByAnnotations(
-        @ToolArg(description = AFLT_DESC, required = false) Float afLessThan,
-        @ToolArg(description = AFGT_DESC, required = false) Float afGreaterThan,
-        @ToolArg(description = GNE_AFLT_DESC, required = false) Float gnomadExomeAfLessThan,
-        @ToolArg(description = GNE_AFGT_DESC, required = false) Float gnomadExomeAfGreaterThan,
-        @ToolArg(description = GNG_AFLT_DESC, required = false) Float gnomadGenomeAfLessThan,
-        @ToolArg(description = GNG_AFGT_DESC, required = false) Float gnomadGenomeAfGreaterThan,
-        @ToolArg(description = CLIN_DESC, required = false) String clinSignificance,
-        @ToolArg(description = IMPACT_DESC, required = false) String vepImpact,
-        @ToolArg(description = FEATURETYPE_DESC, required = false) String vepFeature,
-        @ToolArg(description = BIOTYPE_DESC, required = false) String vepBiotype,
-        @ToolArg(description = VARIANTTYPE_DESC, required = false) String vepVariantType,
-        @ToolArg(description = CONSEQ_DESC, required = false) String vepConsequences,
-        @ToolArg(description = AM_DESC, required = false) String alphaMissenseClass,
-        @ToolArg(description = AMLT_DESC, required = false) Float alphaMissenseScoreLessThan,
-        @ToolArg(description = AMGT_DESC, required = false) Float alphaMissenseScoreGreaterThan,
-        @ToolArg(description = BIONLY_DESC, required = false) Boolean biallelicOnly,
-        @ToolArg(description = MULTONLY_DESC, required = false) Boolean multiallelicOnly,
-        @ToolArg(description = EXCLUDE_MALE_DESC, required = false) Boolean excludeMales,
-        @ToolArg(description = EXCLUDE_FEMALE_DESC, required = false) Boolean excludeFemales,
-        @ToolArg(description = MINLEN_DESC, required = false) Integer minVariantLengthBp,
-        @ToolArg(description = MAXLEN_DESC, required = false) Integer maxVariantLengthBp
+        Float afLessThan,
+        Float afGreaterThan,
+        Float gnomadExomeAfLessThan,
+        Float gnomadExomeAfGreaterThan,
+        Float gnomadGenomeAfLessThan,
+        Float gnomadGenomeAfGreaterThan,
+        String clinSignificance,
+        String vepImpact,
+        String vepFeature,
+        String vepBiotype,
+        String vepVariantType,
+        String vepConsequences,
+        String alphaMissenseClass,
+        Float alphaMissenseScoreLessThan,
+        Float alphaMissenseScoreGreaterThan,
+        Boolean biallelicOnly,
+        Boolean multiallelicOnly,
+        Boolean excludeMales,
+        Boolean excludeFemales,
+        Integer minVariantLengthBp,
+        Integer maxVariantLengthBp
     ) {
         public static SelectByAnnotations empty() {
             return new SelectByAnnotations(
@@ -286,11 +349,7 @@ public class OneKGPdMCPServer {
     )
     public ToolResponse findVariants(
                 @ToolArg(description = COUNT_ONLY_DESC, required = false) Boolean countOnly,
-                @ToolArg(description = CHROMOSOME_DESC) List<String> chromosome,
-                @ToolArg(description = START_DESC) List<Integer> start,
-                @ToolArg(description = END_DESC) List<Integer> end,
-                @ToolArg(description = REF_DESC, required = false) List<String> refAllele,
-                @ToolArg(description = ALT_DESC, required = false) List<String> altAllele,
+                @ToolArg(description = REGIONS_DESC) List<GenomicRegion> regions,
                 @ToolArg(description = HET_DESC) Boolean selectHet,
                 @ToolArg(description = HOM_DESC) Boolean selectHom,
                 @ToolArg(description = AFLT_DESC, required = false) Float afLessThan,
@@ -314,10 +373,9 @@ public class OneKGPdMCPServer {
                 @ToolArg(description = EXCLUDE_FEMALE_DESC, required = false) Boolean excludeFemales,
                 @ToolArg(description = MINLEN_DESC, required = false) Integer minVariantLengthBp,
                 @ToolArg(description = MAXLEN_DESC, required = false) Integer maxVariantLengthBp,
-                @ToolArg(description = SKIP_DESC, required = false) Integer skip,
-                @ToolArg(description = LIM_DESC, required = false) Integer limit) {
+                @ToolArg(description = PER_NODE_SKIP_DESC, required = false) Integer skip,
+                @ToolArg(description = PER_NODE_LIM_DESC, required = false) Integer limit) {
         try {
-            List<GenomicRegion> regions = getGenomicRegions(chromosome, start, end, refAllele, altAllele);
             SelectByAnnotations annotations = buildAnnotations(
                 afLessThan, afGreaterThan, gnomadExomeAfLessThan, gnomadExomeAfGreaterThan, gnomadGenomeAfLessThan,
                 gnomadGenomeAfGreaterThan, clinSignificance, vepImpact, vepFeature, vepBiotype, vepVariantType,
@@ -333,7 +391,7 @@ public class OneKGPdMCPServer {
             List<VariantView> vv = variants.stream()
                 .map(VariantView::fromGrpc)
                 .toList();
-            Map<String, Object> structured = Map.of("totalCount", total, "variants", vv);
+            Map<String, Object> structured = ordered("totalCount", total, "variants", vv);
             return mcpResponse.success(structured, vv);
         } catch (Exception e) {
             throw McpResponse.handle(e);
@@ -374,14 +432,12 @@ public class OneKGPdMCPServer {
     )
     public ToolResponse findVariantsInSamples(
                 @ToolArg(description = COUNT_ONLY_DESC, required = false) Boolean countOnly,
-                @ToolArg(description = CHROMOSOME_DESC) List<String> chromosome,
-                @ToolArg(description = START_DESC) List<Integer> start,
-                @ToolArg(description = END_DESC) List<Integer> end,
-                @ToolArg(description = REF_DESC, required = false) List<String> refAllele,
-                @ToolArg(description = ALT_DESC, required = false) List<String> altAllele,
+                @ToolArg(description = REGIONS_DESC) List<GenomicRegion> regions,
                 @ToolArg(description = HET_DESC) Boolean selectHet,
                 @ToolArg(description = HOM_DESC) Boolean selectHom,
-                @ToolArg(description = "List of samples") List<String> samples,
+                @ToolArg(description = SAMPLES_IN_SAMPLES_DESC)
+                @StringListArg(item = SAMPLE_ID, example = SAMPLE_IDS_EXAMPLE, ifEmpty = SAMPLES_IN_SAMPLES_IF_EMPTY)
+                List<String> samples,
                 @ToolArg(description = AFLT_DESC, required = false) Float afLessThan,
                 @ToolArg(description = AFGT_DESC, required = false) Float afGreaterThan,
                 @ToolArg(description = GNE_AFLT_DESC, required = false) Float gnomadExomeAfLessThan,
@@ -403,10 +459,9 @@ public class OneKGPdMCPServer {
                 @ToolArg(description = EXCLUDE_FEMALE_DESC, required = false) Boolean excludeFemales,
                 @ToolArg(description = MINLEN_DESC, required = false) Integer minVariantLengthBp,
                 @ToolArg(description = MAXLEN_DESC, required = false) Integer maxVariantLengthBp,
-                @ToolArg(description = SKIP_DESC, required = false) Integer skip,
-                @ToolArg(description = LIM_DESC, required = false) Integer limit) {
+                @ToolArg(description = PER_NODE_SKIP_DESC, required = false) Integer skip,
+                @ToolArg(description = PER_NODE_LIM_DESC, required = false) Integer limit) {
         try {
-            List<GenomicRegion> regions = getGenomicRegions(chromosome, start, end, refAllele, altAllele);
             SelectByAnnotations annotations = buildAnnotations(
                 afLessThan, afGreaterThan, gnomadExomeAfLessThan, gnomadExomeAfGreaterThan, gnomadGenomeAfLessThan,
                 gnomadGenomeAfGreaterThan, clinSignificance, vepImpact, vepFeature, vepBiotype, vepVariantType,
@@ -418,29 +473,21 @@ public class OneKGPdMCPServer {
                 return mcpResponse.success(Map.of("totalCount", total));
             }
 
-            Map<String, Set<Variant>> variantsBySample =
+            // samples in sample-ID order, each sample's variants in genomic order (DnaerysClient/ResultOrder)
+            SortedMap<String, List<Variant>> variantsBySample =
                 client.selectVariantsInSamples(regions, samples, selectHom, selectHet, annotations, skip, limit);
 
+            // For rawData (text content), keep the map structure for stringify; insertion order = sample-ID order
+            Map<String, List<VariantView>> viewsBySample = new LinkedHashMap<>();
+            variantsBySample.forEach((sample, variants) ->
+                viewsBySample.put(sample, variants.stream().map(VariantView::fromGrpc).toList()));
+
             // Convert to array of {sample, variants} objects for structured content
-            List<Map<String, Object>> arrayFormat = variantsBySample.entrySet().stream()
-                .map(entry -> Map.of(
-                    "sample", (Object) entry.getKey(),
-                    "variants", (Object) entry.getValue().stream()
-                        .map(VariantView::fromGrpc)
-                        .toList()
-                ))
+            List<Map<String, Object>> arrayFormat = viewsBySample.entrySet().stream()
+                .map(entry -> ordered("sample", entry.getKey(), "variants", entry.getValue()))
                 .toList();
 
-            Map<String, Object> structured = Map.of("totalCount", total, "variantsBySample", arrayFormat);
-
-            // For rawData (text content), keep the map structure for stringify
-            Map<String, List<VariantView>> viewsBySample = variantsBySample.entrySet().stream()
-                .collect(Collectors.toMap(
-                    Map.Entry::getKey,
-                    entry -> entry.getValue().stream()
-                        .map(VariantView::fromGrpc)
-                        .toList()
-                ));
+            Map<String, Object> structured = ordered("totalCount", total, "variantsBySample", arrayFormat);
 
             return mcpResponse.success(structured, viewsBySample);
         } catch (Exception e) {
@@ -479,11 +526,7 @@ public class OneKGPdMCPServer {
     )
     public ToolResponse findSamples(
                 @ToolArg(description = COUNT_ONLY_DESC, required = false) Boolean countOnly,
-                @ToolArg(description = CHROMOSOME_DESC) List<String> chromosome,
-                @ToolArg(description = START_DESC) List<Integer> start,
-                @ToolArg(description = END_DESC) List<Integer> end,
-                @ToolArg(description = REF_DESC, required = false) List<String> refAllele,
-                @ToolArg(description = ALT_DESC, required = false) List<String> altAllele,
+                @ToolArg(description = REGIONS_DESC) List<GenomicRegion> regions,
                 @ToolArg(description = HET_DESC) Boolean selectHet,
                 @ToolArg(description = HOM_DESC) Boolean selectHom,
                 @ToolArg(description = AFLT_DESC, required = false) Float afLessThan,
@@ -510,7 +553,6 @@ public class OneKGPdMCPServer {
                 @ToolArg(description = SKIP_DESC, required = false) Integer skip,
                 @ToolArg(description = LIM_DESC, required = false) Integer limit) {
         try {
-            List<GenomicRegion> regions = getGenomicRegions(chromosome, start, end, refAllele, altAllele);
             SelectByAnnotations annotations = buildAnnotations(
                 afLessThan, afGreaterThan, gnomadExomeAfLessThan, gnomadExomeAfGreaterThan, gnomadGenomeAfLessThan,
                 gnomadGenomeAfGreaterThan, clinSignificance, vepImpact, vepFeature, vepBiotype, vepVariantType,
@@ -524,7 +566,7 @@ public class OneKGPdMCPServer {
 
             List<String> all = client.selectSamples(regions, selectHom, selectHet, annotations);
             List<String> page = paginate(all, skip, limit);
-            Map<String, Object> structured = Map.of("totalCount", all.size(), "samples", page);
+            Map<String, Object> structured = ordered("totalCount", all.size(), "samples", page);
             return mcpResponse.success(structured, page);
         } catch (Exception e) {
             throw McpResponse.handle(e);
@@ -566,7 +608,7 @@ public class OneKGPdMCPServer {
 
             List<String> all = client.selectSamplesHomozygousReference(chromosome, position);
             List<String> page = paginate(all, skip, limit);
-            Map<String, Object> structured = Map.of("totalCount", total, "samples", page);
+            Map<String, Object> structured = ordered("totalCount", total, "samples", page);
             return mcpResponse.success(structured, page);
         } catch (Exception e) {
             throw McpResponse.handle(e);
@@ -586,7 +628,11 @@ public class OneKGPdMCPServer {
             openWorldHint = false
         ),
         description =
-            "Retrieve degree of relatedness (kinship) between two samples in 1000 Genomes Project.\n" +
+            "Degree of relatedness between two samples in 1000 Genomes Project, based on the documented " +
+            "1000 Genomes pedigree (parent/child links in sample metadata), covering parent-child, full and half " +
+            "siblings, grandparents, avuncular and half-avuncular relationships.\n" +
+            "UNRELATED means no documented pedigree relationship; cryptic (undocumented) relatedness and " +
+            "monozygotic twins are not detected, and pedigree degrees may differ from genetic estimates.\n" +
             "RETURNS: Refer to the Output Schema for field definitions.",
         outputSchema = @Tool.OutputSchema(
             from = KinshipResult.class,
@@ -597,7 +643,7 @@ public class OneKGPdMCPServer {
                 @ToolArg(description = "First sample ID (e.g., HG00404)") String sample1,
                 @ToolArg(description = "Second sample ID (e.g., HG00405)") String sample2) {
         try {
-            String degree = client.kinship(sample1, sample2);
+            String degree = metaClient.kinship(sample1, sample2);
             KinshipResult result = new KinshipResult(degree);
             return mcpResponse.success(result);
         } catch (Exception e) {
@@ -618,17 +664,15 @@ public class OneKGPdMCPServer {
         description = "COMPUTE AlphaMissense Score Mean value across multiple regions.\n\n" +
             "RETURNS: AlphaMissense Score Mean value, Standard Deviation.\n" +
             "Refer to the Output Schema for field definitions.",
+        inputSchema = @Tool.InputSchema(generator = CoordinateRegionsSchema.class),
         outputSchema = @Tool.OutputSchema(
             from = DnaerysClient.AlphaMissenseAvg.class,
             generator = AlphaMissenseAvgSchemaGenerator.class
         )
     )
     public ToolResponse computeAlphaMissenseAvg(
-                @ToolArg(description = CHROMOSOME_DESC) List<String> chromosome,
-                @ToolArg(description = START_DESC) List<Integer> start,
-                @ToolArg(description = END_DESC) List<Integer> end) {
+                @ToolArg(description = COORD_REGIONS_DESC) List<GenomicRegion> regions) {
         try {
-            List<GenomicRegion> regions = getGenomicRegions(chromosome, start, end, null, null);
             DnaerysClient.AlphaMissenseAvg result = client.computeAlphaMissenseAvg(regions);
             return mcpResponse.success(result);
         } catch (Exception e) {
@@ -666,14 +710,12 @@ public class OneKGPdMCPServer {
     )
     @Blocking
     public ToolResponse computeVariantBurden(
-                @ToolArg(description = CHROMOSOME_DESC) List<String> chromosome,
-                @ToolArg(description = START_DESC) List<Integer> start,
-                @ToolArg(description = END_DESC) List<Integer> end,
-                @ToolArg(description = REF_DESC, required = false) List<String> refAllele,
-                @ToolArg(description = ALT_DESC, required = false) List<String> altAllele,
+                @ToolArg(description = REGIONS_DESC) List<GenomicRegion> regions,
                 @ToolArg(description = HET_DESC) Boolean selectHet,
                 @ToolArg(description = HOM_DESC) Boolean selectHom,
-                @ToolArg(description = "List of samples. Empty = ALL samples in KGP") List<String> samples,
+                @ToolArg(description = BURDEN_SAMPLES_DESC, required = false)
+                @StringListArg(item = SAMPLE_ID, example = SAMPLE_IDS_EXAMPLE, ifEmpty = BURDEN_SAMPLES_IF_EMPTY)
+                List<String> samples,
                 @ToolArg(description = AFLT_DESC, required = false) Float afLessThan,
                 @ToolArg(description = AFGT_DESC, required = false) Float afGreaterThan,
                 @ToolArg(description = GNE_AFLT_DESC, required = false) Float gnomadExomeAfLessThan,
@@ -696,7 +738,6 @@ public class OneKGPdMCPServer {
                 @ToolArg(description = MINLEN_DESC, required = false) Integer minVariantLengthBp,
                 @ToolArg(description = MAXLEN_DESC, required = false) Integer maxVariantLengthBp) {
         try {
-            List<GenomicRegion> regions = getGenomicRegions(chromosome, start, end, refAllele, altAllele);
             SelectByAnnotations annotations = buildAnnotations(
                 afLessThan, afGreaterThan, gnomadExomeAfLessThan, gnomadExomeAfGreaterThan, gnomadGenomeAfLessThan,
                 gnomadGenomeAfGreaterThan, clinSignificance, vepImpact, vepFeature, vepBiotype, vepVariantType,
@@ -707,26 +748,6 @@ public class OneKGPdMCPServer {
         } catch (Exception e) {
             throw McpResponse.handle(e);
         }
-    }
-
-    public List<GenomicRegion> getGenomicRegions(List<String> chromosome, List<Integer> start, List<Integer> end,
-                                                 List<String> refAllele, List<String> altAllele) {
-        if (chromosome.size() != start.size() || chromosome.size() != end.size()) {
-            throw new RuntimeException("Invalid parameter: number of elements in 'chromosome', 'start' and 'end' lists should be equal");
-        }
-        if (refAllele != null && !refAllele.isEmpty() && refAllele.size() != chromosome.size()) {
-            throw new RuntimeException("Invalid parameter: number of elements in 'refAllele' should be equal to number of regions");
-        }
-        if (altAllele != null && !altAllele.isEmpty() && altAllele.size() != chromosome.size()) {
-            throw new RuntimeException("Invalid parameter: number of elements in 'altAllele' should be equal to number of regions");
-        }
-        List<GenomicRegion> regions = new ArrayList<GenomicRegion>();
-        for (int i = 0; i < chromosome.size(); i++) {
-            var ref = refAllele != null && !refAllele.isEmpty() ? refAllele.get(i) : null;
-            var alt = altAllele != null && !altAllele.isEmpty() ? altAllele.get(i) : null;
-            regions.add(new GenomicRegion(chromosome.get(i), start.get(i), end.get(i), ref, alt));
-        }
-        return regions;
     }
 
     // Assembles the annotation/filter record from the flat tool parameters shared by the
@@ -745,6 +766,15 @@ public class OneKGPdMCPServer {
             vepConsequences, alphaMissenseClass, alphaMissenseScoreLessThan, alphaMissenseScoreGreaterThan,
             biallelicOnly, multiallelicOnly, excludeMales, excludeFemales, minVariantLengthBp, maxVariantLengthBp
         );
+    }
+
+    // Two-key response object with a fixed key order. Map.of has no defined iteration order (it varies between JVM
+    // runs), which would change the serialized bytes of an identical response.
+    private static Map<String, Object> ordered(String k1, Object v1, String k2, Object v2) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put(k1, v1);
+        m.put(k2, v2);
+        return m;
     }
 
     // Tool-layer pagination for sample-ID result lists. When 'limit' is not provided, defaults to
@@ -779,7 +809,8 @@ public class OneKGPdMCPServer {
         )
     )
     public ToolResponse getSampleMetadata(
-                @ToolArg(description = "list of sample IDs (e.g. HG00096, HG00427)") List<String> sampleIds) {
+                @ToolArg(description = "list of sample IDs (e.g. HG00096, HG00427)")
+                @StringListArg(item = SAMPLE_ID, example = SAMPLE_IDS_EXAMPLE) List<String> sampleIds) {
         try {
             List<SampleMeta> metas = metaClient.getSampleMeta(sampleIds);
             Map<String, Object> structured = Map.of("samples", metas);
@@ -865,7 +896,8 @@ public class OneKGPdMCPServer {
         )
     )
     public ToolResponse getPopulationStats(
-                @ToolArg(description = "list of population codes or full names (e.g. CHS, GBR)") List<String> populations) {
+                @ToolArg(description = "list of population codes or full names (e.g. CHS, GBR)")
+                @StringListArg(item = POPULATION, example = "[\"GBR\",\"YRI\"]") List<String> populations) {
         try {
             List<PopulationStats> stats = metaClient.getPopulationStats(populations);
             Map<String, Object> structured = Map.of("populations", stats);
@@ -895,7 +927,8 @@ public class OneKGPdMCPServer {
         )
     )
     public ToolResponse getSuperpopulationSummary(
-                @ToolArg(description = "list of superpopulation codes or full names (e.g. EAS, EUR)") List<String> superpopulations) {
+                @ToolArg(description = "list of superpopulation codes or full names (e.g. EAS, EUR)")
+                @StringListArg(item = SUPERPOPULATION, example = "[\"EUR\",\"EAS\"]") List<String> superpopulations) {
         try {
             List<SuperpopulationSummary> summaries = metaClient.getSuperpopulationSummary(superpopulations);
             Map<String, Object> structured = Map.of("superpopulations", summaries);
@@ -943,7 +976,7 @@ public class OneKGPdMCPServer {
             }
 
             List<String> samples = metaClient.selectSamplesByPopulation(population, region, skip, limit);
-            Map<String, Object> structured = Map.of("totalCount", total, "samples", samples);
+            Map<String, Object> structured = ordered("totalCount", total, "samples", samples);
             return mcpResponse.success(structured, samples);
         } catch (Exception e) {
             throw McpResponse.handle(e);

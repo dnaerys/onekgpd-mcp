@@ -28,6 +28,8 @@ import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 
 @ApplicationScoped
 public class DuckDBConnectionProducer {
@@ -35,42 +37,53 @@ public class DuckDBConnectionProducer {
     private static final Logger LOG = Logger.getLogger(DuckDBConnectionProducer.class);
     private static final String KGPE_RESOURCE = "kgpe.json";
     private static final String TABLE_NAME = "sample_meta";
+    // precomputed offline from kgpe.json pid/mid by scripts/gen_kinship_pairs.py
+    private static final String KINSHIP_RESOURCE = "kinship_pairs.json";
+    private static final String KINSHIP_TABLE_NAME = "kinship_pairs";
 
     private Connection connection;
-    private Path tempJsonFile;
+    private final List<Path> tempJsonFiles = new ArrayList<>();
 
     @PostConstruct
     void init() {
         try {
             connection = DriverManager.getConnection("jdbc:duckdb:");
-
-            tempJsonFile = Files.createTempFile("kgpe-", ".json");
-            try (InputStream is = Thread.currentThread()
-                    .getContextClassLoader()
-                    .getResourceAsStream(KGPE_RESOURCE)) {
-                if (is == null) {
-                    throw new RuntimeException("Resource not found: " + KGPE_RESOURCE);
-                }
-                Files.copy(is, tempJsonFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-
-            try (Statement stmt = connection.createStatement()) {
-                stmt.execute(
-                    "CREATE TABLE " + TABLE_NAME + " AS " +
-                    "SELECT * FROM read_json_auto('" +
-                    tempJsonFile.toAbsolutePath() + "')"
-                );
-            }
-
-            try (Statement stmt = connection.createStatement();
-                 var rs = stmt.executeQuery("SELECT count(*) FROM " + TABLE_NAME)) {
-                rs.next();
-                LOG.infof("DuckDB initialized: loaded %d records into '%s'",
-                    rs.getInt(1), TABLE_NAME);
-            }
-
+            loadJsonResource(KGPE_RESOURCE, TABLE_NAME);
+            loadJsonResource(KINSHIP_RESOURCE, KINSHIP_TABLE_NAME);
         } catch (Exception e) {
             throw new RuntimeException("Failed to initialize DuckDB", e);
+        }
+    }
+
+    /**
+     * Copies a JSON classpath resource to a temp file (DuckDB reads files, not streams)
+     * and creates {@code table} from it via read_json_auto.
+     */
+    private void loadJsonResource(String resource, String table) throws Exception {
+        Path tempJsonFile = Files.createTempFile(table + "-", ".json");
+        tempJsonFiles.add(tempJsonFile);
+        try (InputStream is = Thread.currentThread()
+                .getContextClassLoader()
+                .getResourceAsStream(resource)) {
+            if (is == null) {
+                throw new RuntimeException("Resource not found: " + resource);
+            }
+            Files.copy(is, tempJsonFile, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        try (Statement stmt = connection.createStatement()) {
+            stmt.execute(
+                "CREATE TABLE " + table + " AS " +
+                "SELECT * FROM read_json_auto('" +
+                tempJsonFile.toAbsolutePath() + "')"
+            );
+        }
+
+        try (Statement stmt = connection.createStatement();
+             var rs = stmt.executeQuery("SELECT count(*) FROM " + table)) {
+            rs.next();
+            LOG.infof("DuckDB initialized: loaded %d records into '%s'",
+                rs.getInt(1), table);
         }
     }
 
@@ -84,7 +97,7 @@ public class DuckDBConnectionProducer {
             if (connection != null && !connection.isClosed()) {
                 connection.close();
             }
-            if (tempJsonFile != null) {
+            for (Path tempJsonFile : tempJsonFiles) {
                 Files.deleteIfExists(tempJsonFile);
             }
         } catch (Exception e) {

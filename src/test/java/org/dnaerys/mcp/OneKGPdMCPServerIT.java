@@ -1,6 +1,7 @@
 package org.dnaerys.mcp;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
+import io.quarkiverse.mcp.server.ToolCallException;
 import io.quarkiverse.mcp.server.ToolResponse;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -8,6 +9,7 @@ import jakarta.inject.Inject;
 import org.dnaerys.client.DnaerysClient;
 import org.dnaerys.cluster.grpc.*;
 
+import org.dnaerys.mcp.OneKGPdMCPServer.GenomicRegion;
 import org.dnaerys.mcp.generator.VariantView;
 import org.dnaerys.test.WireMockGrpcResource;
 import org.dnaerys.test.WireMockGrpcResource.InjectWireMockGrpc;
@@ -98,17 +100,6 @@ class OneKGPdMCPServerIT {
         dnaerysService.stubFor(method("CountVariantsInMultiRegions")
                 .willReturn(message(CountAllelesResponse.newBuilder()
                         .setCount(2)
-                        .build())));
-
-        // 3. Stub for KinshipDuo
-        dnaerysService.stubFor(method("KinshipDuo")
-                .willReturn(message(KinshipResponse.newBuilder()
-                        .addRel(Relatedness.newBuilder()
-                                .setSample1(KINSHIP_PARENT)
-                                .setSample2(KINSHIP_CHILD)
-                                .setDegree(KinshipDegree.FIRST_DEGREE)
-                                .setPhiBwf(0.25f)
-                                .build())
                         .build())));
 
         // 4. Stub for SelectVariantsInMultiRegions (streaming - for JSON structure test)
@@ -258,62 +249,36 @@ class OneKGPdMCPServerIT {
     @Order(4)
     @DisplayName("INH-KIN-001 to INH-KIN-004: Kinship degree calculation")
     void testKinship() {
-        // INH-KIN-001: Known related pair (parent-child)
-        ToolResponse parentChildResponse = server.getKinshipDegree(
-                KINSHIP_PARENT,  // HG00403
-                KINSHIP_CHILD    // HG00405
-        );
-        OneKGPdMCPServer.KinshipResult parentChildResult = (OneKGPdMCPServer.KinshipResult) parentChildResponse.structuredContent();
+        // Kinship is resolved from the documented pedigree in DuckDB (no gRPC call).
+        // INH-KIN-001: Known related pair (parent-child), both argument orders
+        assertEquals("FIRST_DEGREE", kinship(KINSHIP_PARENT, KINSHIP_CHILD));   // HG00403 / HG00405
+        assertEquals("FIRST_DEGREE", kinship(KINSHIP_CHILD, KINSHIP_PARENT));
 
-        assertNotNull(parentChildResult, "Kinship result should not be null");
-        assertNotNull(parentChildResult.degree(), "Kinship degree should not be null");
-        assertFalse(parentChildResult.degree().isEmpty(), "Kinship degree should not be empty");
+        // INH-KIN-002: Known unrelated pairs
+        assertEquals("UNRELATED", kinship(KINSHIP_UNRELATED1, KINSHIP_UNRELATED2)); // HG00096 / HG00097
+        assertEquals("UNRELATED", kinship("HG00406", SAMPLE_MALE));                  // different families
 
-        LOGGER.info("Parent-child kinship: " + parentChildResult.degree());
+        // INH-KIN-003: Same sample is rejected
+        ToolCallException self = assertThrows(ToolCallException.class,
+                () -> server.getKinshipDegree(SAMPLE_FEMALE, SAMPLE_FEMALE));
+        assertTrue(self.getMessage().contains("must be different"));
 
-        // INH-KIN-002: Known unrelated pair
-        ToolResponse unrelatedResponse = server.getKinshipDegree(
-                KINSHIP_UNRELATED1,  // HG00406
-                SAMPLE_MALE          // HG00403 - from different family
-        );
-        OneKGPdMCPServer.KinshipResult unrelatedResult = (OneKGPdMCPServer.KinshipResult) unrelatedResponse.structuredContent();
+        // INH-KIN-004: Parent pair (spouses) - no documented relationship
+        assertEquals("UNRELATED", kinship(SAMPLE_MALE, SAMPLE_GENERAL));            // HG00403 / HG00404
 
-        assertNotNull(unrelatedResult, "Unrelated kinship result should not be null");
-        // Unrelated pairs may return empty string or specific degree
-        LOGGER.info("Unrelated kinship: " + unrelatedResult.degree());
+        // second and third degree
+        assertEquals("SECOND_DEGREE", kinship("HG00656", "HG00703"));
+        assertEquals("THIRD_DEGREE", kinship("NA18914", "NA19240"));
 
-        // INH-KIN-003: Same sample (self-kinship)
-        ToolResponse selfResponse = server.getKinshipDegree(
-                SAMPLE_FEMALE,  // HG00405
-                SAMPLE_FEMALE   // HG00405
-        );
-        OneKGPdMCPServer.KinshipResult selfResult = (OneKGPdMCPServer.KinshipResult) selfResponse.structuredContent();
+        // no KinshipDuo stub is registered: any gRPC kinship call would fail this test
+    }
 
-        assertNotNull(selfResult, "Self-kinship result should not be null");
-        LOGGER.info("Self kinship: " + selfResult.degree());
-
-        // INH-KIN-004: Parent pair (should be unrelated unless siblings)
-        ToolResponse parentPairResponse = server.getKinshipDegree(
-                SAMPLE_MALE,     // HG00403
-                SAMPLE_GENERAL   // HG00404
-        );
-        OneKGPdMCPServer.KinshipResult parentPairResult = (OneKGPdMCPServer.KinshipResult) parentPairResponse.structuredContent();
-
-        assertNotNull(parentPairResult, "Parent pair kinship result should not be null");
-        LOGGER.info("Parent pair kinship (HG00403-HG00404): " + parentPairResult.degree());
-
-        // Validate that parent-child relationship is detected
-        // First-degree relatives include parent-child, full siblings
-        // The exact string depends on server implementation
-        // Just verify we get a non-empty result for known relatives
-        assertTrue(parentChildResult.degree() != null && !parentChildResult.degree().isEmpty(),
-                "Parent-child pair should return a kinship degree");
-
-        LOGGER.info("Kinship tests completed:");
-        LOGGER.info("  Parent-child (HG00403-HG00405): " + parentChildResult.degree());
-        LOGGER.info("  Unrelated (HG00406-HG00403): " + unrelatedResult.degree());
-        LOGGER.info("  Self (HG00405-HG00405): " + selfResult.degree());
-        LOGGER.info("  Parent pair (HG00403-HG00404): " + parentPairResult.degree());
+    private String kinship(String s1, String s2) {
+        ToolResponse response = server.getKinshipDegree(s1, s2);
+        OneKGPdMCPServer.KinshipResult result = (OneKGPdMCPServer.KinshipResult) response.structuredContent();
+        assertNotNull(result, "Kinship result should not be null");
+        LOGGER.info("Kinship " + s1 + "/" + s2 + ": " + result.degree());
+        return result.degree();
     }
 
     // ========================================
@@ -328,7 +293,7 @@ class OneKGPdMCPServerIT {
         // Get some variants to validate structure using findVariants
         ToolResponse toolResponse = server.findVariants(
                 false,  // countOnly
-                List.of(CHR_BRCA1), List.of(BRCA1_START), List.of(BRCA1_END), null, null,
+                List.of(new GenomicRegion(CHR_BRCA1, BRCA1_START, BRCA1_END, null, null)),
                 true, true,  // selectHet, selectHom
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 0, 5  // skip, limit

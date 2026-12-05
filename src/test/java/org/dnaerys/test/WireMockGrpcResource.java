@@ -94,7 +94,6 @@ public class WireMockGrpcResource implements QuarkusTestResourceLifecycleManager
         config.put("quarkus.grpc.clients.dnaerys.host", "localhost");
         config.put("quarkus.grpc.clients.dnaerys.port", String.valueOf(WIREMOCK_GRPC_PORT));
         config.put("quarkus.grpc.clients.dnaerys.plain-text", "true");
-        config.put("quarkus.grpc.clients.dnaerys.ssl.trust-certificate-path", "");
 
         return config;
     }

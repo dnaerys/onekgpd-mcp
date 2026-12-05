@@ -26,8 +26,15 @@ import org.dnaerys.client.entity.SampleMeta;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.dnaerys.db.DuckDBConnectionProducer;
 
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -41,6 +48,9 @@ class MetaClientTest {
 
     @Inject
     MetaClient metaClient;
+
+    @Inject
+    DuckDBConnectionProducer duckDB;
 
     @Nested
     @DisplayName("selectSamplesByPopulation Validation Tests")
@@ -240,6 +250,49 @@ class MetaClientTest {
             assertThat(m.superpopulationCode()).isEqualTo("EAS");
             assertThat(m.population()).isEqualTo("Southern Han Chinese, China");
             assertThat(m.superpopulation()).isEqualTo("East Asia");
+        }
+
+        @Test
+        @DisplayName("Trio father HG00427 has exactly its trio child")
+        void trioFatherChildrenUnchanged() {
+            assertThat(metaClient.getSampleMeta(List.of("HG00427")).get(0).children())
+                .containsExactly("HG00429");
+        }
+
+        @Test
+        @DisplayName("Single-parent child is listed under its only known parent")
+        void singleParentChildListed() {
+            assertThat(metaClient.getSampleMeta(List.of("HG02568")).get(0).children())
+                .containsExactly("HG02569");
+            assertThat(metaClient.getSampleMeta(List.of("NA19238")).get(0).children())
+                .containsExactly("NA18913", "NA19240");
+        }
+
+        @Test
+        @DisplayName("All single-parent children are listed under their parent")
+        void allSingleParentChildrenListed() {
+            List<SampleMeta> metas = metaClient.getSampleMeta(
+                List.of("NA19904", "NA20317", "NA20334", "NA20359"));
+            assertThat(metas).extracting(SampleMeta::sampleId, SampleMeta::children).containsExactly(
+                org.assertj.core.groups.Tuple.tuple("NA19904", List.of("NA19913")),
+                org.assertj.core.groups.Tuple.tuple("NA20317", List.of("NA20318")),
+                org.assertj.core.groups.Tuple.tuple("NA20334", List.of("NA20355")),
+                org.assertj.core.groups.Tuple.tuple("NA20359", List.of("NA20362")));
+        }
+
+        @Test
+        @DisplayName("Children lists cover every pid/mid link exactly once (1210)")
+        void childrenCoverAllParentLinks() throws Exception {
+            List<String> all = new java.util.ArrayList<>();
+            try (Statement st = duckDB.getConnection().createStatement();
+                 ResultSet rs = st.executeQuery("SELECT externalIDs FROM sample_meta")) {
+                while (rs.next()) all.add(rs.getString(1));
+            }
+            long links = metaClient.getSampleMeta(all).stream()
+                .filter(m -> m.children() != null)
+                .mapToLong(m -> m.children().size())
+                .sum();
+            assertThat(links).isEqualTo(1210);
         }
 
         @Test
@@ -527,6 +580,117 @@ class MetaClientTest {
                 List.of("AFR", "AMR", "EAS", "EUR", "SAS"));
             int total = summaries.stream().mapToInt(SuperpopulationSummary::sampleCount).sum();
             assertThat(total).isEqualTo(3202);
+        }
+    }
+
+    @Nested
+    @DisplayName("Kinship (pedigree) Tests")
+    class Kinship {
+
+        @Test
+        @DisplayName("parent-child is FIRST_DEGREE in both argument orders")
+        void parentChild() {
+            assertThat(metaClient.kinship("HG00403", "HG00405")).isEqualTo("FIRST_DEGREE");
+            assertThat(metaClient.kinship("HG00405", "HG00403")).isEqualTo("FIRST_DEGREE");
+        }
+
+        @ParameterizedTest(name = "full siblings {0}/{1} -> FIRST_DEGREE")
+        @CsvSource({
+            "HG00658, HG00702",
+            "HG03992, HG04036",
+            "HG04204, HG04215",
+            "NA19662, NA19685",
+            "NA19675, NA19680"
+        })
+        void fullSiblings(String a, String b) {
+            assertThat(metaClient.kinship(a, b)).isEqualTo("FIRST_DEGREE");
+            assertThat(metaClient.kinship(b, a)).isEqualTo("FIRST_DEGREE");
+        }
+
+        @Test
+        @DisplayName("grandparent, avuncular and half-sibling are SECOND_DEGREE")
+        void secondDegree() {
+            assertThat(metaClient.kinship("HG00656", "HG00703")).isEqualTo("SECOND_DEGREE"); // grandparent
+            assertThat(metaClient.kinship("HG00658", "HG00703")).isEqualTo("SECOND_DEGREE"); // avuncular
+            assertThat(metaClient.kinship("NA18913", "NA19240")).isEqualTo("SECOND_DEGREE"); // half-sib
+        }
+
+        @Test
+        @DisplayName("half-avuncular is THIRD_DEGREE")
+        void halfAvuncular() {
+            assertThat(metaClient.kinship("NA18914", "NA19240")).isEqualTo("THIRD_DEGREE");
+            assertThat(metaClient.kinship("NA19240", "NA18914")).isEqualTo("THIRD_DEGREE");
+        }
+
+        @Test
+        @DisplayName("unrelated founders and spouses are UNRELATED")
+        void unrelated() {
+            assertThat(metaClient.kinship("HG00096", "HG00097")).isEqualTo("UNRELATED");
+            assertThat(metaClient.kinship("HG00403", "HG00404")).isEqualTo("UNRELATED");
+        }
+
+        @Test
+        @DisplayName("single-parent child is FIRST_DEGREE with its known parent")
+        void singleParentChild() {
+            assertThat(metaClient.kinship("HG02569", "HG02568")).isEqualTo("FIRST_DEGREE");
+        }
+
+        @Test
+        @DisplayName("input is trimmed")
+        void trimmed() {
+            assertThat(metaClient.kinship(" HG00403 ", "HG00405 ")).isEqualTo("FIRST_DEGREE");
+        }
+
+        @Test
+        @DisplayName("kinship_pairs table has 1227 rows: 1215 FIRST, 11 SECOND, 1 THIRD")
+        void tableCounts() throws Exception {
+            Map<String, Integer> counts = new HashMap<>();
+            int total = 0;
+            try (Statement st = duckDB.getConnection().createStatement();
+                 ResultSet rs = st.executeQuery("SELECT degree, count(*) FROM kinship_pairs GROUP BY degree")) {
+                while (rs.next()) {
+                    counts.put(rs.getString(1), rs.getInt(2));
+                    total += rs.getInt(2);
+                }
+            }
+            assertThat(total).isEqualTo(1227);
+            assertThat(counts).containsOnly(
+                Map.entry("FIRST_DEGREE", 1215),
+                Map.entry("SECOND_DEGREE", 11),
+                Map.entry("THIRD_DEGREE", 1));
+        }
+
+        @Test
+        @DisplayName("null samples throw RuntimeException")
+        void nullSamples() {
+            assertThatThrownBy(() -> metaClient.kinship(null, "HG00405")).isInstanceOf(RuntimeException.class);
+            assertThatThrownBy(() -> metaClient.kinship("HG00403", null)).isInstanceOf(RuntimeException.class);
+        }
+
+        @Test
+        @DisplayName("blank samples throw RuntimeException")
+        void blankSamples() {
+            assertThatThrownBy(() -> metaClient.kinship("  ", "HG00405")).isInstanceOf(RuntimeException.class);
+            assertThatThrownBy(() -> metaClient.kinship("HG00403", "")).isInstanceOf(RuntimeException.class);
+        }
+
+        @Test
+        @DisplayName("unknown sample throws RuntimeException")
+        void unknownSample() {
+            assertThatThrownBy(() -> metaClient.kinship("NONEXISTENT", "HG00405"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("Sample 'NONEXISTENT' does not exist");
+            assertThatThrownBy(() -> metaClient.kinship("HG00403", "NONEXISTENT"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("Sample 'NONEXISTENT' does not exist");
+        }
+
+        @Test
+        @DisplayName("identical samples throw RuntimeException")
+        void identicalSamples() {
+            assertThatThrownBy(() -> metaClient.kinship("HG00403", " HG00403"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("must be different");
         }
     }
 }

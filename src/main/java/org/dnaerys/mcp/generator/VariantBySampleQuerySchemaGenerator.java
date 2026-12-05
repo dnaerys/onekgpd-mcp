@@ -2,8 +2,12 @@ package org.dnaerys.mcp.generator;
 
 import io.quarkiverse.mcp.server.OutputSchemaGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
-import java.util.List;
+import java.lang.reflect.Type;
 import java.util.Map;
+
+import static org.dnaerys.mcp.generator.JsonSchema.array;
+import static org.dnaerys.mcp.generator.JsonSchema.integer;
+import static org.dnaerys.mcp.generator.JsonSchema.string;
 
 /**
  * Output schema for in-samples variant queries (findVariantsInSamples).
@@ -14,31 +18,16 @@ import java.util.Map;
 public class VariantBySampleQuerySchemaGenerator implements OutputSchemaGenerator {
 
     @Override
-    public Map<String, Object> generate(Class<?> type) {
-        return Map.of(
-            "type", "object",
-            "properties", Map.of(
-                "totalCount", Map.of("type", "integer", "description", VariantQuerySchemaGenerator.TOTAL_COUNT_DESC),
-                "variantsBySample", Map.of(
-                    "type", "array",
-                    "items", Map.of(
-                        "type", "object",
-                        "properties", Map.of(
-                            "sample", Map.of("type", "string", "description", "Sample name"),
-                            "variants", Map.of(
-                                "type", "array",
-                                "items", Map.of(
-                                    "type", "object",
-                                    "properties", VariantQuerySchemaGenerator.variantFields(),
-                                    "required", VariantQuerySchemaGenerator.REQUIRED_VARIANT_FIELDS
-                                )
-                            )
-                        ),
-                        "required", List.of("sample", "variants")
-                    )
-                )
-            ),
-            "required", List.of("totalCount")
-        );
+    public Map<String, Object> generate(Type type) {
+        JsonSchema sampleVariants = JsonSchema.object()
+            .property("sample", string().description("Sample name"))
+            .property("variants", array(VariantQuerySchemaGenerator.variant()))
+            .required("sample", "variants");
+
+        return JsonSchema.object()
+            .property("totalCount", integer().description(VariantQuerySchemaGenerator.TOTAL_COUNT_DESC))
+            .property("variantsBySample", array(sampleVariants))
+            .required("totalCount")
+            .toMap();
     }
 }

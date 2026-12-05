@@ -30,7 +30,8 @@ public class ToolCallLoggingInterceptor {
     Object logToolCall(InvocationContext ctx) throws Exception {
         Method method = ctx.getMethod();
         // Class-level binding intercepts every business method; Arc uses subclass-based
-        // interception, so even internal helper calls (e.g. getGenomicRegions) are seen.
+        // interception, so even self-invocations of non-private instance helpers would be seen
+        // (the current helpers are private or static, which Arc does not intercept).
         // Restrict logging to actual MCP tool entry points.
         if (LOG.isDebugEnabled() && method.isAnnotationPresent(Tool.class)) {
             Parameter[] params = method.getParameters();

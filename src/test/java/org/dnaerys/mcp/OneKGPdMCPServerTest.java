@@ -6,6 +6,7 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.dnaerys.client.DnaerysClient;
+import org.dnaerys.client.MetaClient;
 import org.dnaerys.cluster.grpc.*;
 import org.dnaerys.mcp.OneKGPdMCPServer.GenomicRegion;
 import org.dnaerys.mcp.generator.VariantView;
@@ -40,10 +41,13 @@ class OneKGPdMCPServerTest {
     @InjectMock
     DnaerysClient mockClient;
 
+    @InjectMock
+    MetaClient mockMetaClient;
+
     @BeforeEach
     void setUp() {
         // Reset mock state before each test
-        reset(mockClient);
+        reset(mockClient, mockMetaClient);
     }
 
     // ========================================
@@ -93,7 +97,7 @@ class OneKGPdMCPServerTest {
 
             ToolResponse toolResponse = server.findVariants(
                 true,  // countOnly
-                List.of("17"), List.of(43044295), List.of(43170245), null, null,
+                List.of(new GenomicRegion("17", 43044295, 43170245, null, null)),
                 true, true,  // selectHet, selectHom
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -114,7 +118,7 @@ class OneKGPdMCPServerTest {
 
             server.findVariants(
                 true,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 false, true,  // selectHet=false, selectHom=true (homozygous only)
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -135,7 +139,7 @@ class OneKGPdMCPServerTest {
 
             server.findVariants(
                 true,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 true, false,  // selectHet=true, selectHom=false (heterozygous only)
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -156,7 +160,7 @@ class OneKGPdMCPServerTest {
 
             server.findVariants(
                 true,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 true, true,  // selectHet=true, selectHom=true (all variants)
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -179,7 +183,7 @@ class OneKGPdMCPServerTest {
                 ToolCallException.class,
                 () -> server.findVariants(
                     true,  // countOnly
-                    List.of("99"), List.of(1000), List.of(2000), null, null,
+                    List.of(new GenomicRegion("99", 1000, 2000, null, null)),
                     true, true,  // selectHet, selectHom
                     null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                     null, null  // skip, limit
@@ -215,7 +219,7 @@ class OneKGPdMCPServerTest {
 
             ToolResponse toolResponse = server.findVariants(
                 false,  // countOnly
-                List.of("17"), List.of(43044295), List.of(43170245), null, null,
+                List.of(new GenomicRegion("17", 43044295, 43170245, null, null)),
                 true, true,  // selectHet, selectHom
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -239,7 +243,7 @@ class OneKGPdMCPServerTest {
                 ToolCallException.class,
                 () -> server.findVariants(
                     false,  // countOnly
-                    List.of("1"), List.of(2000), List.of(1000), null, null,
+                    List.of(new GenomicRegion("1", 2000, 1000, null, null)),
                     true, true,  // selectHet, selectHom
                     null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                     null, null  // skip, limit
@@ -268,7 +272,7 @@ class OneKGPdMCPServerTest {
 
             ToolResponse toolResponse = server.findSamples(
                 true,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 true, true,  // selectHet, selectHom
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -290,7 +294,7 @@ class OneKGPdMCPServerTest {
 
             ToolResponse toolResponse = server.findSamples(
                 false,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 true, true,  // selectHet, selectHom
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -311,7 +315,7 @@ class OneKGPdMCPServerTest {
 
             server.findSamples(
                 false,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 false, true,  // selectHet=false, selectHom=true (homozygous only)
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -332,7 +336,7 @@ class OneKGPdMCPServerTest {
 
             server.findSamples(
                 false,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 true, false,  // selectHet=true, selectHom=false (heterozygous only)
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -363,7 +367,7 @@ class OneKGPdMCPServerTest {
             // Call with specific parameters
             ToolResponse response = server.findVariants(
                 true,                          // countOnly
-                List.of("17"), List.of(43044295), List.of(43170245), List.of("A"), List.of("G"),
+                List.of(new GenomicRegion("17", 43044295, 43170245, "A", "G")),
                 true,                   // selectHet
                 true,                   // selectHom
                 0.01f, 0.0001f,                // afLessThan, afGreaterThan
@@ -402,7 +406,7 @@ class OneKGPdMCPServerTest {
             // Call with all optional params as null (selectHet/selectHom are required)
             server.findVariants(
                 true,  // countOnly
-                List.of("1"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                 true, true,  // selectHet, selectHom (required)
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -424,7 +428,7 @@ class OneKGPdMCPServerTest {
             // Test chromosome X
             server.findVariants(
                 true,  // countOnly
-                List.of("X"), List.of(1000), List.of(2000), null, null,
+                List.of(new GenomicRegion("X", 1000, 2000, null, null)),
                 true, true,  // selectHet, selectHom
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null  // skip, limit
@@ -515,28 +519,29 @@ class OneKGPdMCPServerTest {
         @Test
         @DisplayName("getKinshipDegree returns relatedness degree in KinshipResult")
         void testGetKinshipDegreeReturnsDegree() {
-            when(mockClient.kinship(anyString(), anyString())).thenReturn("FIRST_DEGREE");
+            when(mockMetaClient.kinship(anyString(), anyString())).thenReturn("FIRST_DEGREE");
 
             ToolResponse toolResponse = server.getKinshipDegree("HG00403", "HG00405");
             OneKGPdMCPServer.KinshipResult result = (OneKGPdMCPServer.KinshipResult) toolResponse.structuredContent();
 
             assertThat(result.degree()).isEqualTo("FIRST_DEGREE");
+            verifyNoInteractions(mockClient);
         }
 
         @Test
         @DisplayName("getKinshipDegree passes sample IDs correctly")
         void testGetKinshipDegreePassesSampleIds() {
-            when(mockClient.kinship(anyString(), anyString())).thenReturn("FIRST_DEGREE");
+            when(mockMetaClient.kinship(anyString(), anyString())).thenReturn("FIRST_DEGREE");
 
             server.getKinshipDegree("HG00403", "HG00405");
 
-            verify(mockClient).kinship(eq("HG00403"), eq("HG00405"));
+            verify(mockMetaClient).kinship(eq("HG00403"), eq("HG00405"));
         }
 
         @Test
         @DisplayName("getKinshipDegree throws exception for null sample")
         void testGetKinshipDegreeNullSample() {
-            when(mockClient.kinship(isNull(), anyString()))
+            when(mockMetaClient.kinship(isNull(), anyString()))
                 .thenThrow(new RuntimeException("Sample does not exist"));
 
             ToolCallException thrown = org.junit.jupiter.api.Assertions.assertThrows(
@@ -550,7 +555,7 @@ class OneKGPdMCPServerTest {
         @Test
         @DisplayName("getKinshipDegree throws exception for empty sample")
         void testGetKinshipDegreeEmptySample() {
-            when(mockClient.kinship(eq(""), anyString()))
+            when(mockMetaClient.kinship(eq(""), anyString()))
                 .thenThrow(new RuntimeException("Sample does not exist"));
 
             ToolCallException thrown = org.junit.jupiter.api.Assertions.assertThrows(
@@ -577,7 +582,7 @@ class OneKGPdMCPServerTest {
             when(mockClient.computeAlphaMissenseAvg(any())).thenReturn(stat);
 
             ToolResponse toolResponse = server.computeAlphaMissenseAvg(
-                List.of("17"), List.of(43044295), List.of(43170245)
+                List.of(new GenomicRegion("17", 43044295, 43170245, null, null))
             );
             DnaerysClient.AlphaMissenseAvg result = (DnaerysClient.AlphaMissenseAvg) toolResponse.structuredContent();
 
@@ -596,7 +601,7 @@ class OneKGPdMCPServerTest {
             ToolCallException thrown = org.junit.jupiter.api.Assertions.assertThrows(
                 ToolCallException.class,
                 () -> server.computeAlphaMissenseAvg(
-                    List.of("17"), List.of(43044295), List.of(43170245)
+                    List.of(new GenomicRegion("17", 43044295, 43170245, null, null))
                 )
             );
 
@@ -610,7 +615,7 @@ class OneKGPdMCPServerTest {
             when(mockClient.computeAlphaMissenseAvg(any())).thenReturn(stat);
 
             ToolResponse toolResponse = server.computeAlphaMissenseAvg(
-                List.of("22"), List.of(50000000), List.of(50001000)
+                List.of(new GenomicRegion("22", 50000000, 50001000, null, null))
             );
             DnaerysClient.AlphaMissenseAvg result = (DnaerysClient.AlphaMissenseAvg) toolResponse.structuredContent();
 
@@ -626,9 +631,8 @@ class OneKGPdMCPServerTest {
             when(mockClient.computeAlphaMissenseAvg(any())).thenReturn(stat);
 
             server.computeAlphaMissenseAvg(
-                List.of("17", "7"),
-                List.of(43044295, 117287120),
-                List.of(43170245, 117715971)
+                List.of(new GenomicRegion("17", 43044295, 43170245, null, null),
+                        new GenomicRegion("7", 117287120, 117715971, null, null))
             );
 
             verify(mockClient).computeAlphaMissenseAvg(argThat(r ->
@@ -658,7 +662,7 @@ class OneKGPdMCPServerTest {
                 ToolCallException.class,
                 () -> server.findVariants(
                     true,  // countOnly
-                    List.of("1"), List.of(1000), List.of(2000), null, null,
+                    List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                     true, true,  // selectHet, selectHom
                     null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                     null, null  // skip, limit
@@ -680,7 +684,7 @@ class OneKGPdMCPServerTest {
                 ToolCallException.class,
                 () -> server.findVariants(
                     false,  // countOnly
-                    List.of("1"), List.of(1000), List.of(2000), null, null,
+                    List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                     true, true,  // selectHet, selectHom
                     null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                     null, null  // skip, limit
@@ -701,7 +705,7 @@ class OneKGPdMCPServerTest {
                 ToolCallException.class,
                 () -> server.findSamples(
                     false,  // countOnly
-                    List.of("1"), List.of(1000), List.of(2000), null, null,
+                    List.of(new GenomicRegion("1", 1000, 2000, null, null)),
                     true, true,  // selectHet, selectHom
                     null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                     null, null  // skip, limit

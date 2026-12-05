@@ -19,7 +19,6 @@ import com.github.tomakehurst.wiremock.WireMockServer;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.logging.Logger;
 
 import static org.dnaerys.testdata.TestConstants.*;
@@ -129,17 +128,6 @@ class DnaerysClientIT {
                                 .setAf(0.02f)
                                 .setAc(128)
                                 .setAn(6404)
-                                .build())
-                        .build())));
-
-        // 6. Stub for KinshipDuo
-        dnaerysService.stubFor(method("KinshipDuo")
-                .willReturn(message(KinshipResponse.newBuilder()
-                        .addRel(Relatedness.newBuilder()
-                                .setSample1(KINSHIP_PARENT)
-                                .setSample2(KINSHIP_CHILD)
-                                .setDegree(KinshipDegree.FIRST_DEGREE)
-                                .setPhiBwf(0.25f)
                                 .build())
                         .build())));
     }
@@ -480,7 +468,7 @@ class DnaerysClientIT {
         TestBaselines.compare("sample.hg00405.brca1.count", sampleCount);
 
         // CLI-INT-031: Valid sample variant select
-        Map<String, Set<Variant>> sampleVariants = client.selectVariantsInSamples(
+        Map<String, List<Variant>> sampleVariants = client.selectVariantsInSamples(
                 List.of(REGION_BRCA1),
                 List.of(SAMPLE_FEMALE),
                 true, true, // selectHom, selectHet
